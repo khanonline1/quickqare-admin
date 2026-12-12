@@ -20,6 +20,7 @@ const DEFAULT_SERVICES = { acRepair: true, plumbing: true, mehendi: true, electr
 const EMPTY_FORM = {
   primaryPincode: "",
   nearbyPincodes: [] as string[],
+  extendedPincodes: [] as string[],
   city: "",
   state: "",
   isActive: true,
@@ -199,6 +200,11 @@ function ZoneModal({
       setPrimaryError("Enter a valid 6-digit primary pincode");
       return;
     }
+    const pins = [form.primaryPincode, ...form.nearbyPincodes, ...form.extendedPincodes];
+    if (new Set(pins).size !== pins.length) {
+      setPrimaryError("Each pincode can appear in only one group. Remove duplicates before saving.");
+      return;
+    }
     setPrimaryError("");
     onSave(form);
   };
@@ -269,12 +275,18 @@ function ZoneModal({
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 12 }}>Serviceable Pincodes</div>
             <label style={{ fontSize: 13, fontWeight: 600, display: "block", marginBottom: 6 }}>
-              Additional Pincodes
-              <span style={{ fontWeight: 400, color: "var(--muted)", marginLeft: 6 }}>— partners and customers in any of these can be matched together</span>
+              Nearby pincodes
             </label>
             <PincodeChipInput
               chips={form.nearbyPincodes}
               onChange={(chips) => set({ nearbyPincodes: chips })}
+            />
+            <label style={{ fontSize: 13, fontWeight: 600, display: "block", margin: "12px 0 6px" }}>
+              Extended pincodes
+            </label>
+            <PincodeChipInput
+              chips={form.extendedPincodes}
+              onChange={(chips) => set({ extendedPincodes: chips })}
             />
           </div>
 
@@ -338,7 +350,7 @@ export default function ZonesPage({ api }: { api: ApiClient }) {
     const res = await api.post("/zones", {
       pincode: form.primaryPincode,
       nearbyPincodes: form.nearbyPincodes,
-      extendedPincodes: [],
+      extendedPincodes: form.extendedPincodes,
       isActive: form.isActive,
       customerAppEnabled: form.customerAppEnabled,
       partnerAppEnabled: form.partnerAppEnabled,
@@ -358,7 +370,7 @@ export default function ZonesPage({ api }: { api: ApiClient }) {
     const res = await api.patch(`/zones/${editZone._id}`, {
       pincode: form.primaryPincode,
       nearbyPincodes: form.nearbyPincodes,
-      extendedPincodes: [],
+      extendedPincodes: form.extendedPincodes,
       isActive: form.isActive,
       customerAppEnabled: form.customerAppEnabled,
       partnerAppEnabled: form.partnerAppEnabled,
@@ -378,7 +390,8 @@ export default function ZonesPage({ api }: { api: ApiClient }) {
       ...row,
       _editForm: {
         primaryPincode: row.pincode || allPins[0] || "",
-        nearbyPincodes: allPins.slice(1),
+        nearbyPincodes: [...(row.nearbyPincodes ?? [])],
+        extendedPincodes: [...(row.extendedPincodes ?? [])],
         city: row.city || "",
         state: row.state || "",
         isActive: row.isActive !== false,
@@ -390,13 +403,15 @@ export default function ZonesPage({ api }: { api: ApiClient }) {
   };
 
   const quickPatch = async (id: string, patch: Record<string, unknown>) => {
-    await api.patch(`/zones/${id}`, patch);
+    const res = await api.patch(`/zones/${id}`, patch);
+    if (!res.success) { alert(res.error?.message || "Failed to update zone"); return; }
     fetchRows(meta.pagination?.page || 1);
   };
 
   const deleteZone = async (id: string) => {
     if (!window.confirm("Delete this zone? Pincodes it covers will become unserviceable.")) return;
-    await api.delete(`/zones/${id}`);
+    const res = await api.delete(`/zones/${id}`);
+    if (!res.success) { alert(res.error?.message || "Failed to delete zone"); return; }
     fetchRows(meta.pagination?.page || 1);
   };
 

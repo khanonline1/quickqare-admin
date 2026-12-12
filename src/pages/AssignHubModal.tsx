@@ -1,3 +1,4 @@
+import { Panel } from "../components/WorkQueue";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { MapContainer, TileLayer, Polygon, Marker, Tooltip, useMap } from "react-leaflet";
 import L from "leaflet";
@@ -191,29 +192,8 @@ export default function AssignHubModal({
   };
 
   return (
-    <div onClick={onClose} style={{
-      position: "fixed", inset: 0, zIndex: 500, background: "rgba(0,0,0,0.55)",
-      display: "flex", alignItems: "center", justifyContent: "center", padding: 16,
-    }}>
-      <div onClick={(e) => e.stopPropagation()} style={{
-        background: "var(--panel)", borderRadius: 12, width: "min(1200px, 96vw)",
-        height: "min(820px, 92vh)", display: "flex", flexDirection: "column",
-        boxShadow: "0 20px 60px rgba(0,0,0,0.25)", overflow: "hidden",
-      }}>
-        {/* Header */}
-        <div style={{
-          padding: "18px 24px", borderBottom: "1px solid var(--border)",
-          display: "flex", justifyContent: "space-between", alignItems: "center", background: "var(--panel-alt)",
-        }}>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>Assign Hub</div>
-            <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 2 }}>
-              {partner.name} — pick the hub this partner will serve
-            </div>
-          </div>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 24, cursor: "pointer", color: "var(--muted)", lineHeight: 1 }}>×</button>
-        </div>
-
+    <Panel title={"Assign hub · " + partner.name} compact close={() => !saving && onClose()}>
+      <div className="work-hubs">
         {/* Body */}
         <div style={{ display: "flex", flex: 1, overflow: "hidden", minHeight: 0 }}>
           {/* Map */}
@@ -446,6 +426,6 @@ export default function AssignHubModal({
           </div>
         </div>
       </div>
-    </div>
+    </Panel>
   );
 }

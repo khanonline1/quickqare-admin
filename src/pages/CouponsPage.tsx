@@ -1,7 +1,9 @@
+import { customRange, indiaDate } from "../utils/reportRange";
+import { decimalInput } from "../utils/decimalInput";
 import React, { useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../api/adminApi";
 import type { ApiMeta } from "../types/admin";
-import { formatDate, formatDateTime } from "../utils/format";
+import { currency, formatDateTime } from "../utils/format";
 import Pagination from "../components/Pagination";
 
 const BLANK_FORM = {
@@ -14,6 +16,19 @@ const BLANK_FORM = {
   maxDiscount: "",
   perUserLimit: "1",
 };
+
+function couponExpiry(form: typeof BLANK_FORM) {
+  const lastDay = customRange(form.expiresAt, form.expiresAt);
+  if (!lastDay || !Number.isFinite(decimalInput(form.minOrder)) ||
+      !(decimalInput(form.discountValue) > 0) ||
+      (form.maxDiscount !== "" && !(decimalInput(form.maxDiscount) > 0)) ||
+      !(decimalInput(form.perUserLimit, 0) >= 1) ||
+      (form.usageLimit !== "" && !(decimalInput(form.usageLimit, 0) >= 1))) {
+    alert("Check the expiry, discount, minimum order and usage limits. Enter 0 explicitly for no minimum order.");
+    return null;
+  }
+  return lastDay.end.toISOString();
+}
 
 function ServicePicker({
   allServices,
@@ -88,6 +103,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
   const [createServices, setCreateServices] = useState<any[]>([]);
 
   // ── Edit state ──
+  const [savedExpiry, setSavedExpiry] = useState("");
   const [editId, setEditId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ ...BLANK_FORM });
   const [editServices, setEditServices] = useState<any[]>([]);
@@ -117,11 +133,14 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
 
   // ── Create ──
   const createCoupon = async () => {
+    const expiresAt = couponExpiry(form);
+    if (!expiresAt) return;
+    if (!form.usageLimit) { alert("Enter a usage limit."); return; }
     const res = await api.post<any>("/coupons", {
       code: form.code,
       discountType: form.discountType,
       discountValue: Number(form.discountValue),
-      expiresAt: form.expiresAt,
+      expiresAt,
       usageLimit: Number(form.usageLimit),
       minOrder: Number(form.minOrder),
       maxDiscount: form.maxDiscount ? Number(form.maxDiscount) : undefined,
@@ -139,12 +158,13 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
 
   // ── Edit ──
   const startEdit = (row: any) => {
+    setSavedExpiry(row.expiresAt ?? "");
     setEditId(row._id);
     setEditForm({
       code: row.code,
       discountType: row.discountType,
       discountValue: String(row.discountValue),
-      expiresAt: row.expiresAt ? row.expiresAt.slice(0, 10) : "",
+      expiresAt: row.expiresAt ? indiaDate(new Date(row.expiresAt)) : "",
       usageLimit: String(row.usageLimit ?? ""),
       minOrder: String(row.minAmount ?? 0),
       maxDiscount: row.maxDiscount != null ? String(row.maxDiscount) : "",
@@ -153,7 +173,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
     const populated = (row.applicableServices || [])
       .map((id: any) => {
         const sid = typeof id === "object" ? id._id ?? id : id;
-        return allServices.find((s) => s._id === String(sid));
+        return allServices.find((s) => s._id === String(sid)) ?? { _id: String(sid), name: id?.name || `Service ${sid}` };
       })
       .filter(Boolean);
     setEditServices(populated);
@@ -164,11 +184,15 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
 
   const saveEdit = async () => {
     if (!editId) return;
+    const expiry = couponExpiry(editForm);
+    if (!expiry) return;
+    // Preserve an older exact expiry when editing a different field.
+    const originalDay = savedExpiry ? indiaDate(new Date(savedExpiry)) : "";
     const res = await api.patch<any>(`/coupons/${editId}`, {
       discountType: editForm.discountType,
       discountValue: Number(editForm.discountValue),
-      expiresAt: editForm.expiresAt,
-      usageLimit: Number(editForm.usageLimit),
+      ...(editForm.expiresAt === originalDay ? {} : { expiresAt: expiry }),
+      usageLimit: editForm.usageLimit === "" ? null : Number(editForm.usageLimit),
       minOrder: Number(editForm.minOrder),
       maxDiscount: editForm.maxDiscount ? Number(editForm.maxDiscount) : null,
       perUserLimit: Number(editForm.perUserLimit),
@@ -184,7 +208,8 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
 
   // ── Toggle active ──
   const toggleActive = async (row: any) => {
-    await api.patch(`/coupons/${row._id}`, { isActive: !row.isActive });
+    const res = await api.patch(`/coupons/${row._id}`, { isActive: !row.isActive });
+    if (!res.success) { alert(res.error?.message || "Failed to update coupon"); return; }
     fetchRows(meta.pagination?.page || 1);
   };
 
@@ -215,6 +240,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
       {/* ── Create form ── */}
       <div className="section">
         <h3>Create Coupon</h3>
+        <p className="muted">A new expiry date is valid through the end of the selected day in India.</p>
         <div className="row">
           <input className="input" placeholder="CODE" value={form.code}
             onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })} />
@@ -226,7 +252,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
           <input className="input" placeholder={form.discountType === "flat" ? "Discount ₹" : "Discount %"}
             value={form.discountValue}
             onChange={(e) => setForm({ ...form, discountValue: e.target.value })} />
-          <input className="input" type="date" placeholder="Expires At"
+          <input className="input" type="date" aria-label="Valid through (IST)" placeholder="Expires At"
             value={form.expiresAt}
             onChange={(e) => setForm({ ...form, expiresAt: e.target.value })} />
           <input className="input" placeholder="Usage Limit" value={form.usageLimit}
@@ -251,6 +277,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
       {editId && (
         <div className="section" style={{ border: "2px solid #6366F1", borderRadius: 10 }}>
           <h3 style={{ color: "#6366F1" }}>Edit Coupon — {editForm.code}</h3>
+          <p className="muted">Saved expiry {formatDateTime(savedExpiry)} IST. Changing the date sets expiry to the end of that day in India.</p>
           <div className="row">
             <select className="input" value={editForm.discountType}
               onChange={(e) => setEditForm({ ...editForm, discountType: e.target.value })}>
@@ -260,7 +287,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
             <input className="input" placeholder={editForm.discountType === "flat" ? "Discount ₹" : "Discount %"}
               value={editForm.discountValue}
               onChange={(e) => setEditForm({ ...editForm, discountValue: e.target.value })} />
-            <input className="input" type="date" placeholder="Expires At"
+            <input className="input" type="date" aria-label="Valid through (IST)" placeholder="Expires At"
               value={editForm.expiresAt}
               onChange={(e) => setEditForm({ ...editForm, expiresAt: e.target.value })} />
             <input className="input" placeholder="Usage Limit" value={editForm.usageLimit}
@@ -294,7 +321,7 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
               <th>Min Order</th>
               <th>Max Discount</th>
               <th>Per User</th>
-              <th>Expires</th>
+              <th>Expires (IST)</th>
               <th>Usage</th>
               <th>Status</th>
               <th>Actions</th>
@@ -306,10 +333,10 @@ export default function CouponsPage({ api }: { api: ApiClient }) {
                 <td><strong>{row.code}</strong></td>
                 <td>{row.discountType}</td>
                 <td>{row.discountType === "flat" ? `₹${row.discountValue}` : `${row.discountValue}%`}</td>
-                <td>₹{row.minAmount ?? 0}</td>
+                <td>{currency.format(row.minAmount ?? 0)}</td>
                 <td>{row.maxDiscount != null ? `₹${row.maxDiscount}` : "—"}</td>
                 <td>{row.perUserLimit ?? 1}</td>
-                <td>{formatDate(row.expiresAt)}</td>
+                <td>{formatDateTime(row.expiresAt)}</td>
                 <td>{row.usedCount ?? 0} / {row.usageLimit ?? "—"}</td>
                 <td><span className="tag">{row.isActive ? "ACTIVE" : "INACTIVE"}</span></td>
                 <td>

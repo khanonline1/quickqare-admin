@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import ReadStatus from "../components/ReadStatus";
+import { useRead } from "../utils/useRead";
+import { decimalInput } from "../utils/decimalInput";
+import React, { useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../api/adminApi";
-import type { ApiMeta } from "../types/admin";
 import { currency } from "../utils/format";
-import Pagination from "../components/Pagination";
+import { FiltersBar, Panel, Status, useQueue, WorkList } from "../components/WorkQueue";
 import AssignHubModal from "./AssignHubModal";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -10,6 +12,7 @@ type PartnerRow = {
   id: string;
   name: string;
   phone: string;
+  gender: string;
   serviceCategory: string;
   skillTier: number;
   pincode: string;
@@ -58,13 +61,6 @@ type AvailablePartner = {
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-const statusColor = (s: string) => {
-  if (s === "APPROVED") return "#16a34a";
-  if (s === "BLOCKED")  return "#dc2626";
-  if (s === "REJECTED") return "#9ca3af";
-  return "#d97706";
-};
-
 const bookingStatusColor = (s: string) => {
   if (s === "COMPLETED")    return "#16a34a";
   if (s === "IN_PROGRESS")  return "#2563eb";
@@ -72,6 +68,11 @@ const bookingStatusColor = (s: string) => {
   if (s === "ASSIGNED" || s === "PARTNER_ACCEPTED" || s === "CONFIRMED") return "#d97706";
   return "#6b7280";
 };
+
+// Women-only / men-only categories (Category.partnerGender) match on this, so
+// a missing value is worth surfacing: that partner can't take those jobs.
+const genderLabel = (g: string | undefined) =>
+  g === "FEMALE" ? "Female" : g === "MALE" ? "Male" : g === "OTHER" ? "Other" : "Gender not set";
 
 const fmtDate = (d: string | null | undefined) => {
   if (!d) return "—";
@@ -99,19 +100,24 @@ function ReassignModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const latest = React.useRef(0);
   const fetchCandidates = useCallback(async () => {
+    const request = ++latest.current;
+    setCandidates([]);
+    setSelected("");
     setLoading(true);
     setError("");
     try {
       const res = await api.get<any>(
         `/partners/available?pincode=${encodeURIComponent(pincode)}&bookingId=${booking._id || booking.id || ""}`
       );
+      if (latest.current !== request) return;
       if (res.success) setCandidates(res.data || []);
       else setError("Failed to load partners");
     } catch {
-      setError("Failed to load partners");
+      if (latest.current === request) setError("Failed to load partners");
     } finally {
-      setLoading(false);
+      if (latest.current === request) setLoading(false);
     }
   }, [api, pincode, booking]);
 
@@ -137,30 +143,14 @@ function ReassignModal({
   };
 
   return (
-    <div style={{
-      position: "fixed", inset: 0, zIndex: 400,
-      background: "rgba(0,0,0,0.55)", display: "flex",
-      alignItems: "center", justifyContent: "center",
-    }}>
-      <div style={{
-        background: "var(--panel)", borderRadius: 12, width: "min(620px, 95vw)",
-        maxHeight: "90vh", display: "flex", flexDirection: "column",
-        boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
-      }}>
-        {/* Header */}
-        <div style={{ padding: "20px 24px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16 }}>Reassign Booking</div>
-            <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>
+    <Panel title="Reassign booking" compact close={() => !submitting && onClose()}>
+      <div>
+        <div className="muted">
               #{booking.bookingNumber} &nbsp;·&nbsp;
               <span style={{ color: bookingStatusColor(booking.status), fontWeight: 600 }}>{booking.status}</span>
               {booking.pincode && <>&nbsp;·&nbsp; Pincode {booking.pincode}</>}
-            </div>
-          </div>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "var(--muted)", lineHeight: 1 }}>×</button>
         </div>
-
-        <div style={{ overflowY: "auto", flex: 1, padding: "20px 24px" }}>
+        <div>
           {/* Pincode filter */}
           <div style={{ marginBottom: 16, display: "flex", gap: 8, alignItems: "flex-end" }}>
             <div style={{ flex: 1 }}>
@@ -189,10 +179,11 @@ function ReassignModal({
               const overloaded = p.activeJobs >= p.maxJobsLimit;
               const isSelected = selected === p._id;
               return (
-                <div
+                <button type="button" aria-pressed={isSelected} disabled={overloaded}
                   key={p._id}
                   onClick={() => !overloaded && setSelected(p._id)}
                   style={{
+                    color:"var(--text)", flexWrap:"wrap", textAlign:"left",
                     border: `2px solid ${isSelected ? "#2563eb" : overloaded ? "#fca5a5" : "var(--border)"}`,
                     borderRadius: 8, padding: "12px 14px",
                     cursor: overloaded ? "not-allowed" : "pointer",
@@ -217,7 +208,7 @@ function ReassignModal({
                       {p.isOnline ? "Online" : "Offline"}
                     </span>
                     {/* Rating */}
-                    <span style={{ color: "#d97706", fontWeight: 600 }}>★ {p.rating?.toFixed(1)}</span>
+                    <span style={{ color: "var(--warning-text)", fontWeight: 600 }}>★ {p.rating?.toFixed(1)}</span>
                     {/* Workload */}
                     <span style={{
                       background: overloaded ? "var(--danger-bg)" : p.activeJobs >= p.maxJobsLimit - 1 ? "var(--warning-bg)" : "var(--success-bg)",
@@ -226,9 +217,9 @@ function ReassignModal({
                     }}>
                       {p.activeJobs}/{p.maxJobsLimit} jobs
                     </span>
-                    {overloaded && <span style={{ color: "#dc2626", fontWeight: 600, fontSize: 11 }}>FULL</span>}
+                    {overloaded && <span style={{ color: "var(--danger-text)", fontWeight: 600, fontSize: 11 }}>FULL</span>}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -246,7 +237,7 @@ function ReassignModal({
             />
           </div>
 
-          {error && <div style={{ color: "#dc2626", fontSize: 13, marginTop: 10 }}>{error}</div>}
+          {error && <div style={{ color: "var(--danger-text)", fontSize: 13, marginTop: 10 }}>{error}</div>}
         </div>
 
         {/* Footer */}
@@ -257,19 +248,19 @@ function ReassignModal({
           </button>
         </div>
       </div>
-    </div>
+    </Panel>
   );
 }
 
 // ─── Partner Detail Panel ─────────────────────────────────────────────────────
 function PartnerDetailPanel({
   api,
-  partnerId,
-  onClose,
+  partnerId, refresh, actions,
 }: {
   api: ApiClient;
   partnerId: string;
-  onClose: () => void;
+  refresh: () => void;
+  actions: (partner: PartnerStats["partner"]) => React.ReactNode;
 }) {
   const [data, setData] = useState<PartnerStats | null>(null);
   const [location, setLocation] = useState<PartnerLocation | null>(null);
@@ -281,8 +272,12 @@ function PartnerDetailPanel({
   const [selfieRejectReason, setSelfieRejectReason] = useState("");
   const [selfieShowRejectBox, setSelfieShowRejectBox] = useState(false);
   const [selfieError, setSelfieError] = useState("");
+  const [genderSaving, setGenderSaving] = useState(false);
+  const [tierSaving, setTierSaving] = useState(false);
 
+  const [revision, reload] = useState(0);
   useEffect(() => {
+    let stale = false;
     setLoading(true);
     setData(null);
     setLocation(null);
@@ -290,9 +285,10 @@ function PartnerDetailPanel({
     setSelfieShowRejectBox(false);
     setSelfieError("");
     api.get<any>(`/partners/${partnerId}/stats`).then((res) => {
-      if (res.success) setData(res.data);
-    }).finally(() => setLoading(false));
-  }, [api, partnerId]);
+      if (!stale && res.success && res.data.partner._id === partnerId) setData(res.data);
+    }).finally(() => { if (!stale) setLoading(false); });
+    return () => { stale = true; };
+  }, [api, partnerId, revision]);
 
   const handleSelfieVerify = async (status: "APPROVED" | "REJECTED") => {
     if (status === "REJECTED" && !selfieRejectReason.trim()) {
@@ -317,11 +313,58 @@ function PartnerDetailPanel({
         } : prev);
         setSelfieShowRejectBox(false);
         setSelfieRejectReason("");
-      }
+      } else setSelfieError(res.error?.message || "Unable to verify selfie.");
     } catch {
       setSelfieError("Failed to update selfie verification. Please try again.");
     } finally {
       setSelfieVerifying(false);
+    }
+  };
+
+  const handleGenderChange = async (gender: string) => {
+    if (!gender) return;
+    setGenderSaving(true);
+    try {
+      const res = await api.patch<any>(`/partners/${partnerId}/gender`, { gender });
+      if (res.success) {
+        refresh();
+        setData((prev) => prev ? { ...prev, partner: { ...prev.partner, gender } } : prev);
+      } else {
+        alert(res.error?.message || "Failed to update gender");
+      }
+    } finally {
+      setGenderSaving(false);
+    }
+  };
+
+  const [windowSaving, setWindowSaving] = useState(false);
+  const handleBookingWindowChange = async (patch: { minLeadDays?: number; availableFrom?: string | null }) => {
+    setWindowSaving(true);
+    try {
+      const res = await api.patch<any>(`/partners/${partnerId}/booking-window`, patch);
+      if (res.success) {
+        refresh();
+        setData((prev) => prev ? { ...prev, partner: { ...prev.partner, ...res.data } } : prev);
+      } else {
+        alert(res.error?.message || "Failed to update booking window");
+      }
+    } finally {
+      setWindowSaving(false);
+    }
+  };
+
+  const handleSkillTierChange = async (skillTier: number) => {
+    setTierSaving(true);
+    try {
+      const res = await api.patch<any>(`/partners/${partnerId}/skill-tier`, { skillTier });
+      if (res.success) {
+        refresh();
+        setData((prev) => prev ? { ...prev, partner: { ...prev.partner, skillTier } } : prev);
+      } else {
+        alert(res.error?.message || "Failed to update skill tier");
+      }
+    } finally {
+      setTierSaving(false);
     }
   };
 
@@ -330,6 +373,7 @@ function PartnerDetailPanel({
     try {
       const res = await api.get<any>(`/partners/${partnerId}/location`);
       if (res.success) setLocation(res.data);
+      else { setLocation(null); alert(res.error?.message || "Location unavailable."); }
     } finally {
       setLocationLoading(false);
     }
@@ -337,75 +381,35 @@ function PartnerDetailPanel({
 
   const p = data?.partner;
   const s = data?.stats;
+  const partnerCats: string[] = (p?.serviceCategories || []).map((c: string) => String(c).toLowerCase());
+  const partnerIsAC = partnerCats.some((c) => /(^|[^a-z])ac([^a-z]|$)|air.?con/.test(c));
+  const partnerIsSalon = partnerCats.some((c) => /salon|hair studio|makeup|self.?care/.test(c));
 
   return (
     <>
-      {/* Overlay */}
-      <div
-        onClick={onClose}
-        style={{ position: "fixed", inset: 0, zIndex: 298, background: "rgba(0,0,0,0.35)" }}
-      />
-
-      {/* Panel */}
-      <div style={{
-        position: "fixed", top: 0, right: 0, bottom: 0, zIndex: 299,
-        width: "min(560px, 95vw)", background: "var(--panel)",
-        boxShadow: "-4px 0 32px rgba(0,0,0,0.18)",
-        display: "flex", flexDirection: "column", overflowY: "hidden",
-      }}>
-        {/* Header */}
-        <div style={{ padding: "20px 24px", borderBottom: "1px solid var(--border)", background: "var(--panel-alt)" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div>
-              {loading ? (
-                <div style={{ color: "var(--muted-2)" }}>Loading…</div>
-              ) : (
-                <>
-                  <div style={{ fontWeight: 800, fontSize: 20 }}>{p?.name || "Partner"}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>
-                    {p?.phone} {p?.email ? `· ${p.email}` : ""}
-                  </div>
-                  <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                    <span style={{
-                      fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "2px 8px",
-                      background: p?.isOnline ? "var(--success-bg)" : "var(--panel-alt)",
-                      color: p?.isOnline ? "#16a34a" : "var(--muted)",
-                    }}>
-                      {p?.isOnline ? "● Online" : "○ Offline"}
-                    </span>
-                    <span style={{
-                      fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "2px 8px",
-                      background: "var(--panel-alt)", color: statusColor(p?.isBlocked ? "BLOCKED" : p?.approvalStatus),
-                    }}>
-                      {p?.isBlocked ? "BLOCKED" : p?.approvalStatus}
-                    </span>
-                    {p?.plan && (
-                      <span style={{ fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "2px 8px", background: "var(--purple-bg)", color: "#7c3aed" }}>
-                        {p.plan.toUpperCase()}
-                      </span>
-                    )}
-                  </div>
-                </>
-              )}
+      <div className="partner-profile">
+        {loading ? <p role="status">Loading partner details…</p> : !p ?
+          <ReadStatus name="partner details" state={{ loading:false, error:"Try again.", retry:() => reload(v => v+1) }}/> :
+          <>
+            <div className="work-summary">
+              <div><strong>{p.name || "Partner"}</strong><small>{p.phone} · {p.email || "No email"}</small></div>
+              <Status value={p.isBlocked ? "BLOCKED" : p.approvalStatus}/>
+              <Status value={p.isOnline ? "ONLINE" : "OFFLINE"}/>
+              {p.plan && <span className="tag">{p.plan}</span>}
             </div>
-            <button
-              onClick={onClose}
-              style={{ background: "none", border: "none", fontSize: 24, cursor: "pointer", color: "var(--muted)", lineHeight: 1 }}
-            >×</button>
-          </div>
-        </div>
-
-        <div style={{ overflowY: "auto", flex: 1, padding: "20px 24px" }}>
+            {actions(p)}
+          </>}
+        <div>
           {!loading && s && (
             <>
               {/* ── Stats grid ── */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 20 }}>
+              <div className="partner-numbers" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 20 }}>
                 {[
                   { label: "Total Jobs", value: s.totalJobs, color: "var(--text)" },
-                  { label: "Pending Jobs", value: s.pendingJobs, color: "#d97706" },
-                  { label: "Completed", value: s.completedJobs, color: "#16a34a" },
+                  { label: "Pending Jobs", value: s.pendingJobs, color: "var(--warning-text)" },
+                  { label: "Completed", value: s.completedJobs, color: "var(--success-text)" },
                   { label: "Total Earnings", value: currency.format(s.totalEarnings), color: "var(--text)" },
-                  { label: "Wallet Balance", value: currency.format(s.walletBalance), color: "#2563eb" },
+                  { label: "Wallet Balance", value: currency.format(s.walletBalance), color: "var(--info-text)" },
                   { label: "Commission", value: `${p?.commissionPercent ?? 20}%`, color: "var(--muted)" },
                 ].map((item) => (
                   <div key={item.label} style={{
@@ -423,17 +427,69 @@ function PartnerDetailPanel({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                   <div style={{ fontWeight: 700, fontSize: 13, color: "var(--text-2)" }}>Partner Info</div>
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
+                <div className="partner-info" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 13 }}>
                   <div><span style={{ color: "var(--muted-2)" }}>Pincode: </span>{p?.currentPincode || "—"}</div>
                   <div><span style={{ color: "var(--muted-2)" }}>Rating: </span>★ {p?.rating?.toFixed(2)}</div>
                   <div><span style={{ color: "var(--muted-2)" }}>Active Jobs: </span>{p?.activeJobs}/{p?.maxJobsLimit}</div>
                   <div><span style={{ color: "var(--muted-2)" }}>Service Areas: </span>{p?.serviceAreas?.join(", ") || "—"}</div>
                   <div><span style={{ color: "var(--muted-2)" }}>Services: </span>{p?.serviceCategories?.join(", ") || "—"}</div>
                   <div>
-                    <span style={{ color: "var(--muted-2)" }}>AC Skill: </span>
-                    {(p?.serviceCategories || []).some((c: string) => String(c).toLowerCase().includes("ac"))
-                      ? (p?.skillTier === 2 ? "Technician" : "Non-Technician")
-                      : "—"}
+                    <span style={{ color: "var(--muted-2)" }}>Gender: </span>
+                    <select aria-label="Gender"
+                      className="input"
+                      title="Women-only / men-only categories match partners on this"
+                      style={{ height: 24, fontSize: 12, padding: "0 4px", width: "auto" }}
+                      value={p?.gender || ""}
+                      disabled={genderSaving}
+                      onChange={(e) => handleGenderChange(e.target.value)}
+                    >
+                      <option value="" disabled>Not set</option>
+                      <option value="FEMALE">Female</option>
+                      <option value="MALE">Male</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <span style={{ color: "var(--muted-2)" }}>Skill Tier: </span>
+                    {partnerIsAC || partnerIsSalon ? (
+                      <select aria-label="Skill tier"
+                        className="input"
+                        title="Tier-2 services are only assigned to tier-2 partners"
+                        style={{ height: 24, fontSize: 12, padding: "0 4px", width: "auto" }}
+                        value={p?.skillTier === 2 ? "2" : "1"}
+                        disabled={tierSaving}
+                        onChange={(e) => handleSkillTierChange(Number(e.target.value))}
+                      >
+                        <option value="1">{partnerIsAC ? "Non-Technician" : "Beautician"}</option>
+                        <option value="2">{partnerIsAC ? "Technician" : "Senior beautician"}</option>
+                      </select>
+                    ) : "—"}
+                  </div>
+                  <div>
+                    <span style={{ color: "var(--muted-2)" }}>Bookable from: </span>
+                    <select aria-label="Booking lead time"
+                      className="input"
+                      title="Minimum notice before this partner can be booked"
+                      style={{ height: 24, fontSize: 12, padding: "0 4px", width: "auto" }}
+                      value={String(p?.minLeadDays || 0)}
+                      disabled={windowSaving}
+                      onChange={(e) => handleBookingWindowChange({ minLeadDays: Number(e.target.value) })}
+                    >
+                      <option value="0">Same day</option>
+                      <option value="1">Next day or later</option>
+                      <option value="2">2 days ahead</option>
+                      <option value="3">3 days ahead</option>
+                      <option value="7">1 week ahead</option>
+                    </select>
+                    {" · not before "}
+                    <input
+                      type="date" aria-label="Available from"
+                      className="input"
+                      style={{ height: 24, fontSize: 12, padding: "0 4px", width: "auto" }}
+                      value={p?.availableFrom ? String(p.availableFrom).slice(0, 10) : ""}
+                      disabled={windowSaving}
+                      onChange={(e) => handleBookingWindowChange({ availableFrom: e.target.value || null })}
+                    />
                   </div>
                   <div><span style={{ color: "var(--muted-2)" }}>Subscription: </span>{p?.subscriptionActive ? "Active" : "Inactive"}</div>
                 </div>
@@ -525,7 +581,7 @@ function PartnerDetailPanel({
                         <div style={{ marginBottom: 4 }}><span style={{ color: "var(--muted-2)" }}>Name: </span>{p.name}</div>
                         <div style={{ marginBottom: 4 }}><span style={{ color: "var(--muted-2)" }}>Phone: </span>{p.phone}</div>
                         {p.selfieVerificationStatus === "REJECTED" && p.selfieRejectionReason && (
-                          <div style={{ color: "#dc2626", fontSize: 12, marginTop: 4 }}>
+                          <div style={{ color: "var(--danger-text)", fontSize: 12, marginTop: 4 }}>
                             Rejected: {p.selfieRejectionReason}
                           </div>
                         )}
@@ -545,7 +601,7 @@ function PartnerDetailPanel({
                             </button>
                             <button
                               className="button secondary"
-                              style={{ fontSize: 12, padding: "5px 14px", color: "#dc2626", borderColor: "#dc2626" }}
+                              style={{ fontSize: 12, padding: "5px 14px", color: "var(--danger-text)", borderColor: "#dc2626" }}
                               onClick={() => setSelfieShowRejectBox(true)}
                               disabled={selfieVerifying}
                             >
@@ -582,11 +638,11 @@ function PartnerDetailPanel({
                             </div>
                           </div>
                         )}
-                        {selfieError && <div style={{ color: "#dc2626", fontSize: 12 }}>{selfieError}</div>}
+                        {selfieError && <div style={{ color: "var(--danger-text)", fontSize: 12 }}>{selfieError}</div>}
                       </div>
                     )}
                     {p.selfieVerificationStatus === "APPROVED" && (
-                      <div style={{ fontSize: 13, color: "#16a34a", fontWeight: 600 }}>✓ Selfie verified</div>
+                      <div style={{ fontSize: 13, color: "var(--success-text)", fontWeight: 600 }}>✓ Selfie verified</div>
                     )}
                   </>
                 )}
@@ -667,7 +723,7 @@ function PartnerDetailPanel({
                         href={`https://maps.google.com/?q=${location.location.coordinates[1]},${location.location.coordinates[0]}`}
                         target="_blank"
                         rel="noreferrer"
-                        style={{ color: "#2563eb", fontSize: 13, fontWeight: 600 }}
+                        style={{ color: "var(--info-text)", fontSize: 13, fontWeight: 600 }}
                       >
                         View on Google Maps →
                       </a>
@@ -738,9 +794,8 @@ function PartnerDetailPanel({
           onClose={() => setReassignBooking(null)}
           onDone={() => {
             setReassignBooking(null);
-            api.get<any>(`/partners/${partnerId}/stats`).then((res) => {
-              if (res.success) setData(res.data);
-            });
+            refresh();
+            reload(v => v+1);
           }}
         />
       )}
@@ -777,255 +832,147 @@ function PartnerDetailPanel({
 
 // ─── Partners Page ────────────────────────────────────────────────────────────
 export default function PartnersPage({ api }: { api: ApiClient }) {
-  const [status, setStatus] = useState("PENDING");
-  const [search, setSearch] = useState("");
-  const [rows, setRows] = useState<PartnerRow[]>([]);
-  const [meta, setMeta] = useState<ApiMeta>({});
+  const queue = useQueue("partners", "PENDING");
+  const params = queue.params;
+  if (queue.filters.extra) params.set("availability", queue.filters.extra);
+  const list = useRead<PartnerRow[]>(api, `/partners?${params}`);
+  const rows = list.data ?? [];
   const [commissionDraft, setCommissionDraft] = useState<Record<string, string>>({});
-  const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
-
-  const fetchRows = useCallback(async (page = 1) => {
-    const params = new URLSearchParams({ page: String(page) });
-    if (status) params.set("status", status);
-    if (search.trim()) params.set("q", search.trim());
-    const res = await api.get<any>(`/partners?${params.toString()}`);
-    if (res.success) {
-      setRows(res.data);
-      setMeta(res.meta);
-    }
-  }, [api, status, search]);
-
-  useEffect(() => { fetchRows(1); }, [fetchRows]);
+  const selectedPartnerId = queue.id;
+  const [busy, setBusy] = useState(false);
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try { await action(); } finally { setBusy(false); }
+  };
 
   const updateApproval = async (id: string, next: string) => {
-    await api.patch(`/partners/${id}/approval`, { status: next });
-    fetchRows(meta.pagination?.page || 1);
+    const res = await api.patch(`/partners/${id}/approval`, { status: next });
+    if (!res.success) { alert(res.error?.message || "Failed to update partner"); return; }
+    queue.close();
+    list.retry();
+  };
+
+  // KYC is manual for now: approving is what marks the partner's KYC as
+  // verified (verificationStatus → VERIFIED), so confirm the ID was checked.
+  const approvePartner = async (id: string, name: string) => {
+    if (!window.confirm(`Approve ${name}? This also marks their KYC as verified — approve only after checking one government ID (Aadhaar, PAN, voter ID or driving licence).`)) {
+      return;
+    }
+    await updateApproval(id, "APPROVED");
   };
 
   const updateStatus = async (id: string, next: string) => {
-    await api.patch(`/partners/${id}/status`, { status: next });
-    fetchRows(meta.pagination?.page || 1);
+    const res = await api.patch(`/partners/${id}/status`, { status: next });
+    if (!res.success) { alert(res.error?.message || "Failed to update partner"); return; }
+    queue.close();
+    list.retry();
   };
 
   const updateCommission = async (id: string) => {
-    const value = Number(commissionDraft[id]);
-    if (!Number.isFinite(value)) return;
-    await api.patch(`/partners/${id}/commission`, { commissionPercent: value });
-    fetchRows(meta.pagination?.page || 1);
+    const value = decimalInput(commissionDraft[id]);
+    const partner = rows.find((row) => row.id === id);
+    if (!partner || !Number.isFinite(value) || value > 100) {
+      alert("Enter a commission from 0 to 100 with up to two decimal places.");
+      return;
+    }
+    if (!window.confirm(`Change commission for ${partner.name || partner.phone} from ${partner.commissionPercent}% to ${value}%?`)) return;
+    const res = await api.patch(`/partners/${id}/commission`, { commissionPercent: value });
+    if (!res.success) { alert(res.error?.message || "Failed to update commission"); return; }
+    setCommissionDraft((prior) => {
+      const next = { ...prior };
+      if (next[id] === commissionDraft[id]) delete next[id];
+      return next;
+    });
+    list.retry();
   };
 
   const updateSubscription = async (id: string, subscriptionActive: boolean) => {
-    await api.patch(`/partners/${id}/subscription`, { subscriptionActive });
-    fetchRows(meta.pagination?.page || 1);
+    const res = await api.patch(`/partners/${id}/subscription`, { subscriptionActive });
+    if (!res.success) { alert(res.error?.message || "Failed to update subscription"); return; }
+    queue.close();
+    list.retry();
   };
 
-  const deletePartner = async (row: PartnerRow) => {
+  // Delete keeps the partner's bookings, wallet and payout history: the account
+  // is anonymised and closed, and the phone number is freed. The server refuses
+  // while the partner still has wallet money or a pending withdrawal.
+  const deletePartner = async (row: Pick<PartnerRow,"id" | "name" | "phone">) => {
     const confirmed = window.confirm(
-      `Delete partner ${row.name || row.phone}?\n\nThis permanently removes the partner account. The same phone number can sign up again.`
+      `Delete partner ${row.name || row.phone}?\n\nThis closes the partner account for good. Their booking and wallet history is kept, and the same phone number can sign up again.`
     );
     if (!confirmed) return;
 
     const res = await api.delete(`/partners/${row.id}`);
     if (res.success) {
-      if (selectedPartnerId === row.id) setSelectedPartnerId(null);
-      fetchRows(meta.pagination?.page || 1);
+      if (selectedPartnerId === row.id) queue.close();
+      list.retry();
       return;
     }
 
-    // If partner has active/historical bookings, offer two options
     if (res.error?.code === "PARTNER_HAS_ACTIVE_BOOKINGS") {
       const activeCount = (res.meta as any)?.activeBookings ?? "some";
       const choice = window.confirm(
         `This partner has ${activeCount} active booking(s).\n\n` +
-        `OK  → Unassign active bookings (send back to Searching) then delete partner.\n` +
-        `      Booking history is preserved.\n\n` +
+        `OK  → Unassign active bookings (send back to Searching) then delete partner.\n\n` +
         `Cancel → Abort.`
       );
       if (!choice) return;
 
-      // Ask a second time if they also want to wipe the full booking history
-      const wipeHistory = window.confirm(
-        `Also delete all booking history for this partner?\n\n` +
-        `OK     → YES — wipe all bookings, ratings, complaints, wallet history\n` +
-        `           (use this for test accounts)\n\n` +
-        `Cancel → NO  — keep booking history, only delete the partner account`
-      );
-
-      const url = wipeHistory
-        ? `/partners/${row.id}?cascade=true`
-        : `/partners/${row.id}?force=true`;
-
-      const forceRes = await api.delete(url);
+      const forceRes = await api.delete(`/partners/${row.id}?force=true`);
       if (!forceRes.success) {
         alert(forceRes.error?.message || "Delete failed");
         return;
       }
 
-      if (selectedPartnerId === row.id) setSelectedPartnerId(null);
-      fetchRows(meta.pagination?.page || 1);
+      if (selectedPartnerId === row.id) queue.close();
+      list.retry();
       return;
     }
 
     alert(res.error?.message || "Failed to delete partner");
   };
 
-  return (
-    <>
-      <div className="section">
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-            <input
-              className="input"
-              style={{ flex: "1 1 240px", minWidth: 200 }}
-              placeholder="Search by name, phone or email…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && fetchRows(1)}
-            />
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All Partners</option>
-              <option value="PENDING">Pending</option>
-              <option value="APPROVED">Approved</option>
-              <option value="REJECTED">Rejected</option>
-              <option value="BLOCKED">Blocked</option>
-            </select>
-            <button className="button" onClick={() => fetchRows(1)}>Search</button>
-            {(search || status) && (
-              <button className="button secondary" onClick={() => { setSearch(""); setStatus(""); }}>Clear</button>
-            )}
+  return <>
+    <FiltersBar queue={queue} placeholder="Name, phone or email" statuses={["PENDING","APPROVED","REJECTED","BLOCKED"]}
+      extra={["Availability",["online","offline"]]} retry={list.retry}/>
+    <WorkList title="Partners" queue={queue} read={list} count={rows.length}
+      columns={["Partner","Service","Status","Jobs","Earnings","Commission %","Actions"]}>
+      {rows.map(row => <tr key={row.id}>
+        <td data-label="Partner"><strong>{row.name || "Partner"}</strong><small>{row.phone}</small></td>
+        <td data-label="Service">{row.serviceCategory || "—"}<small>{row.pincode} · {genderLabel(row.gender)}</small></td>
+        <td data-label="Status"><Status value={row.status}/><small>{row.isOnline ? "Online" : "Offline"} · {row.rating?.toFixed(1) ?? "—"} stars</small></td>
+        <td data-label="Jobs">{row.pendingJobs}/{row.maxJobsLimit} active<small>{row.completedJobs} completed</small></td>
+        <td data-label="Earnings">{currency.format(row.totalEarnings || 0)}</td>
+        <td data-label="Commission %"><div className="row work-rate">
+          <input className="input" inputMode="decimal" aria-label={"Commission for " + (row.name || row.phone)}
+            value={commissionDraft[row.id] ?? row.commissionPercent}
+            onChange={e => setCommissionDraft(prev => ({ ...prev, [row.id]: e.target.value }))}/>
+          <button className="button secondary sm" disabled={busy || commissionDraft[row.id] === undefined || !(decimalInput(commissionDraft[row.id]) <= 100)}
+            onClick={() => run(() => updateCommission(row.id))}>Save</button>
+        </div></td>
+        <td data-label="Actions"><button className="button secondary" onClick={() => queue.open(row.id)} aria-label={"View partner " + (row.name || row.phone)}>View</button></td>
+      </tr>)}
+    </WorkList>
+    {selectedPartnerId && <Panel title="Partner details" close={() => !busy && queue.close()}>
+      <PartnerDetailPanel key={selectedPartnerId} api={api} partnerId={selectedPartnerId} refresh={list.retry} actions={p => {
+        const name = p.name || p.phone;
+        const id = selectedPartnerId;
+        return <fieldset className="work-actions" disabled={busy}>
+          <legend>Account actions</legend>
+          <div className="row">
+            {(p.isBlocked || p.approvalStatus !== "APPROVED") &&
+              <button className="button" onClick={() => run(() => approvePartner(id, name))}>{p.isBlocked ? "Review and unblock" : "Approve"}</button>}
+            {!p.isBlocked && p.approvalStatus !== "REJECTED" &&
+              <button className="button secondary" onClick={() => window.confirm("Reject " + name + "?") && run(() => updateApproval(id,"REJECTED"))}>Reject</button>}
+            {!p.isBlocked && <button className="button secondary" onClick={() => window.confirm("Block " + name + "?") && run(() => updateStatus(id,"BLOCKED"))}>Block</button>}
+            <button className="button secondary" onClick={() => window.confirm("Change subscription for " + name + "?") && run(() => updateSubscription(id,!p.subscriptionActive))}>
+              {p.subscriptionActive ? "Disable subscription" : "Enable subscription"}
+            </button>
+            <button className="button danger" onClick={() => run(() => deletePartner({id, name, phone:p.phone}))}>Delete</button>
           </div>
-        </div>
-      </div>
-
-      <div className="section">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Phone</th>
-              <th>Service</th>
-              <th>Pincode</th>
-              <th>Status</th>
-              <th>Rating</th>
-              <th>Pending</th>
-              <th>Completed</th>
-              <th>Earnings</th>
-              <th>Commission %</th>
-              <th>Sub</th>
-              <th>Online</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id}>
-                <td>
-                  <button
-                    onClick={() => setSelectedPartnerId(row.id)}
-                    style={{ background: "none", border: "none", cursor: "pointer", color: "#2563eb", fontWeight: 600, textDecoration: "underline", padding: 0, fontSize: 14 }}
-                  >
-                    {row.name || "—"}
-                  </button>
-                </td>
-                <td>{row.phone}</td>
-                <td>
-                  {row.serviceCategory || "—"}
-                  {String(row.serviceCategory || "").toLowerCase().includes("ac") && (
-                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
-                      {" · "}{row.skillTier === 2 ? "Technician" : "Non-Technician"}
-                    </span>
-                  )}
-                </td>
-                <td>{row.pincode || "—"}</td>
-                <td>
-                  <span style={{
-                    fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "2px 7px",
-                    background: "var(--panel-alt)", color: statusColor(row.status),
-                  }}>
-                    {row.status}
-                  </span>
-                </td>
-                <td>★ {row.rating?.toFixed(1)}</td>
-                <td>
-                  <span style={{
-                    fontWeight: 700, fontSize: 13,
-                    color: row.pendingJobs >= row.maxJobsLimit ? "#dc2626" : row.pendingJobs > 0 ? "#d97706" : "var(--muted)",
-                  }}>
-                    {row.pendingJobs}/{row.maxJobsLimit}
-                  </span>
-                </td>
-                <td>{row.completedJobs}</td>
-                <td>{currency.format(row.totalEarnings || 0)}</td>
-                <td>
-                  <div className="row">
-                    <input
-                      className="input"
-                      style={{ width: 58 }}
-                      value={commissionDraft[row.id] ?? row.commissionPercent}
-                      onChange={(e) => setCommissionDraft((prev) => ({ ...prev, [row.id]: e.target.value }))}
-                    />
-                    <button className="button secondary" style={{ fontSize: 12 }} onClick={() => updateCommission(row.id)}>Save</button>
-                  </div>
-                </td>
-                <td>
-                  <button
-                    className="button secondary"
-                    style={{ fontSize: 12 }}
-                    onClick={() => updateSubscription(row.id, !row.subscriptionActive)}
-                  >
-                    {row.subscriptionActive ? "Active" : "Off"}
-                  </button>
-                </td>
-                <td>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 13 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: row.isOnline ? "#16a34a" : "var(--border-strong)", display: "inline-block" }} />
-                    {row.isOnline ? "Online" : "Offline"}
-                  </span>
-                </td>
-                <td>
-                  <div className="row" style={{ gap: 4 }}>
-                    <button className="button success" style={{ fontSize: 11 }} onClick={() => updateApproval(row.id, "APPROVED")}>Approve</button>
-                    <button className="button warning" style={{ fontSize: 11 }} onClick={() => updateApproval(row.id, "REJECTED")}>Reject</button>
-                    <button className="button danger" style={{ fontSize: 11 }} onClick={() => updateStatus(row.id, "BLOCKED")}>Block</button>
-                    <button
-                      className="button secondary"
-                      style={{ fontSize: 11 }}
-                      onClick={() => setSelectedPartnerId(row.id)}
-                      title="Open partner details to assign / change hub"
-                    >
-                      Hub
-                    </button>
-                    <button
-                      className="button"
-                      style={{ fontSize: 11, background: "var(--text)" }}
-                      onClick={() => setSelectedPartnerId(row.id)}
-                    >
-                      Details
-                    </button>
-                    <button
-                      className="button danger"
-                      style={{ fontSize: 11 }}
-                      onClick={() => deletePartner(row)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <Pagination meta={meta} onPage={fetchRows} />
-      </div>
-
-      {/* Detail panel — rendered outside table to avoid stacking issues */}
-      {selectedPartnerId && (
-        <PartnerDetailPanel
-          api={api}
-          partnerId={selectedPartnerId}
-          onClose={() => setSelectedPartnerId(null)}
-        />
-      )}
-    </>
-  );
+        </fieldset>;
+      }}/>
+    </Panel>}
+  </>;
 }

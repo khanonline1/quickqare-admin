@@ -1,29 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import ReadStatus from "../components/ReadStatus";
+import { useRead } from "../utils/useRead";
+import React, { useMemo, useState } from "react";
 import type { ApiClient } from "../api/adminApi";
 import { currency } from "../utils/format";
 
-type GstRow = {
-  date: string;
+type GstFigures = {
   bookingCount: number;
   baseAmount: number;
   gstAmount: number;
   totalAmount: number;
+  // Refunds on record (owed or paid back) and what is left after them.
+  refundedAmount: number;
+  refundedGstAmount: number;
+  netGstAmount: number;
+  netTotalAmount: number;
 };
+
+type GstRow = GstFigures & { date: string };
 
 type GstReport = {
   startDate: string;
   endDate: string;
   timezone: string;
-  summary: {
-    bookingCount: number;
-    baseAmount: number;
-    gstAmount: number;
-    totalAmount: number;
-  };
+  summary: GstFigures;
   rows: GstRow[];
 };
 
-const toISODate = (date: Date) => date.toISOString().slice(0, 10);
+import { customRange, indiaDate, resolvePreset } from "../utils/reportRange";
 
 const csvEscape = (value: unknown) => {
   const text = value === null || value === undefined ? "" : String(value);
@@ -32,26 +35,14 @@ const csvEscape = (value: unknown) => {
 };
 
 export default function AuditPage({ api }: { api: ApiClient }) {
-  const [startDate, setStartDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 30);
-    return toISODate(d);
-  });
-  const [endDate, setEndDate] = useState(() => toISODate(new Date()));
-  const [loading, setLoading] = useState(false);
-  const [report, setReport] = useState<GstReport | null>(null);
-
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
-    const res = await api.get<GstReport>(`/reports/gst?start=${startDate}&end=${endDate}`);
-    if (res.success) setReport(res.data);
-    else alert(res.error?.message || "Unable to load GST report");
-    setLoading(false);
-  }, [api, startDate, endDate]);
-
-  useEffect(() => {
-    fetchReport();
-  }, [fetchReport]);
+  const [initial] = useState(() => resolvePreset("30d"));
+  const [startDate, setStartDate] = useState(() => indiaDate(initial.start));
+  const [endDate, setEndDate] = useState(() => indiaDate(initial.end));
+  const valid = Boolean(customRange(startDate, endDate));
+  const read = useRead<GstReport>(api, valid ? `/reports/gst?start=${startDate}&end=${endDate}` : null,
+    `${startDate} to ${endDate} IST`);
+  const report = read.data?.startDate === startDate && read.data.endDate === endDate &&
+    read.data.timezone === "Asia/Kolkata" ? read.data : null;
 
   const csvData = useMemo(() => {
     if (!report) return "";
@@ -62,17 +53,35 @@ export default function AuditPage({ api }: { api: ApiClient }) {
       [],
       ["Summary"],
       ["Bookings", report.summary.bookingCount],
-      ["Base Amount", report.summary.baseAmount],
-      ["GST Amount", report.summary.gstAmount],
-      ["Total Amount", report.summary.totalAmount],
+      ["Base Amount", report.summary.baseAmount.toFixed(2)],
+      ["GST Amount", report.summary.gstAmount.toFixed(2)],
+      ["Refunded GST", report.summary.refundedGstAmount.toFixed(2)],
+      ["Net GST", report.summary.netGstAmount.toFixed(2)],
+      ["Total Amount", report.summary.totalAmount.toFixed(2)],
+      ["Refunded Amount", report.summary.refundedAmount.toFixed(2)],
+      ["Net Total Amount", report.summary.netTotalAmount.toFixed(2)],
       [],
-      ["Date", "Bookings", "Base Amount", "GST Amount", "Total Amount"],
+      [
+        "Date",
+        "Bookings",
+        "Base Amount",
+        "GST Amount",
+        "Refunded GST",
+        "Net GST",
+        "Total Amount",
+        "Refunded Amount",
+        "Net Total Amount",
+      ],
       ...report.rows.map((row) => [
         row.date,
         row.bookingCount,
-        row.baseAmount,
-        row.gstAmount,
-        row.totalAmount,
+        row.baseAmount.toFixed(2),
+        row.gstAmount.toFixed(2),
+        row.refundedGstAmount.toFixed(2),
+        row.netGstAmount.toFixed(2),
+        row.totalAmount.toFixed(2),
+        row.refundedAmount.toFixed(2),
+        row.netTotalAmount.toFixed(2),
       ]),
     ];
 
@@ -115,16 +124,23 @@ export default function AuditPage({ api }: { api: ApiClient }) {
               onChange={(e) => setEndDate(e.target.value)}
             />
           </label>
-          <button className="button" onClick={fetchReport} disabled={loading}>
-            {loading ? "Loading..." : "Fetch"}
+          <button className="button" onClick={read.retry} disabled={!valid || read.loading}>
+            {read.loading ? "Loading..." : "Fetch"}
           </button>
           <button className="button" onClick={downloadCsv} disabled={!report}>
             Download CSV
           </button>
         </div>
-        <p className="muted">Paid bookings only. Timezone: {report?.timezone || "Asia/Kolkata"}.</p>
+        <p className="muted">
+          Paid bookings only, grouped by booking date. Refunds (owed or paid back) are taken off, with the
+          tax inside them. Timezone: {report?.timezone || "Asia/Kolkata"}.
+        </p>
       </div>
 
+      {!valid && <p role="alert">Choose a valid start and end date in order.</p>}
+      <ReadStatus name="GST report" state={read} />
+      {read.data && !report && <p role="alert">The returned period or timezone does not match. Fetch the report again.</p>}
+      {report && <>
       <div className="card-grid">
         <div className="card">
           <div className="label">Bookings</div>
@@ -139,8 +155,24 @@ export default function AuditPage({ api }: { api: ApiClient }) {
           <div className="value">{currency.format(report?.summary.gstAmount || 0)}</div>
         </div>
         <div className="card">
+          <div className="label">Refunded GST</div>
+          <div className="value">{currency.format(report?.summary.refundedGstAmount || 0)}</div>
+        </div>
+        <div className="card">
+          <div className="label">Net GST</div>
+          <div className="value">{currency.format(report?.summary.netGstAmount || 0)}</div>
+        </div>
+        <div className="card">
           <div className="label">Total Amount</div>
           <div className="value">{currency.format(report?.summary.totalAmount || 0)}</div>
+        </div>
+        <div className="card">
+          <div className="label">Refunded Amount</div>
+          <div className="value">{currency.format(report?.summary.refundedAmount || 0)}</div>
+        </div>
+        <div className="card">
+          <div className="label">Net Total</div>
+          <div className="value">{currency.format(report?.summary.netTotalAmount || 0)}</div>
         </div>
       </div>
 
@@ -153,7 +185,11 @@ export default function AuditPage({ api }: { api: ApiClient }) {
               <th>Bookings</th>
               <th>Base Amount</th>
               <th>GST Amount</th>
+              <th>Refunded GST</th>
+              <th>Net GST</th>
               <th>Total Amount</th>
+              <th>Refunded Amount</th>
+              <th>Net Total</th>
             </tr>
           </thead>
           <tbody>
@@ -163,12 +199,17 @@ export default function AuditPage({ api }: { api: ApiClient }) {
                 <td>{row.bookingCount}</td>
                 <td>{currency.format(row.baseAmount || 0)}</td>
                 <td>{currency.format(row.gstAmount || 0)}</td>
+                <td>{currency.format(row.refundedGstAmount || 0)}</td>
+                <td>{currency.format(row.netGstAmount || 0)}</td>
                 <td>{currency.format(row.totalAmount || 0)}</td>
+                <td>{currency.format(row.refundedAmount || 0)}</td>
+                <td>{currency.format(row.netTotalAmount || 0)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      </>}
     </>
   );
 }

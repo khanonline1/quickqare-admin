@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from "react";
+import ReadStatus from "../components/ReadStatus";
+import { useRead, useBatch } from "../utils/useRead";
+import { decimalInput } from "../utils/decimalInput";
+import React, { useState } from "react";
 import type { ApiClient } from "../api/adminApi";
 
 type Referral = {
@@ -29,94 +32,23 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
-export default function ReferralsPage({ api }: { api: ApiClient }) {
+type Settings = {
+  isEnabled: boolean; referrerRewardAmount: number; newUserDiscountAmount: number;
+  minOrderAmount: number; couponExpiryDays: number; maxReferralsPerUser: number; couponDescription: string;
+};
+type ReferralList = { referrals: Referral[]; pagination: { pages: number } };
+
+export default function ReferralsPage({ api, canEdit = false }: { api: ApiClient; canEdit?: boolean }) {
   const [tab, setTab] = useState<TabKey>("management");
-
-  // ── Management state ──
-  const [referrals, setReferrals] = useState<Referral[]>([]);
-  const [stats, setStats] = useState<ReferralStats | null>(null);
-  const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-
-  // ── Settings state ──
-  const [settingsLoading, setSettingsLoading] = useState(true);
-  const [referralEnabled, setReferralEnabled] = useState(true);
-  const [referrerRewardAmount, setReferrerRewardAmount] = useState(50);
-  const [newUserDiscountAmount, setNewUserDiscountAmount] = useState(100);
-  const [minOrderAmount, setMinOrderAmount] = useState(0);
-  const [couponExpiryDays, setCouponExpiryDays] = useState(30);
-  const [maxReferralsPerUser, setMaxReferralsPerUser] = useState(10);
-  const [couponDescription, setCouponDescription] = useState(
-    "Referral discount for new users"
-  );
-
-  useEffect(() => {
-    loadData();
-  }, [page]);
-
-  useEffect(() => {
-    loadSettings();
-  }, []);
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const [referralsRes, statsRes] = await Promise.all([
-        api.get<any>(`/referrals?page=${page}&limit=20`),
-        api.get<any>("/referrals/referral-stats"),
-      ]);
-
-      if (referralsRes.success) {
-        setReferrals(referralsRes.data.referrals);
-        setTotalPages(referralsRes.data.pagination.pages);
-      }
-
-      if (statsRes.success) {
-        setStats(statsRes.data);
-      }
-    } catch (error) {
-      console.error("Error loading referrals:", error);
-    }
-    setLoading(false);
-  };
-
-  const loadSettings = async () => {
-    try {
-      const res = await api.get<any>("/referrals/referral-settings");
-      if (res.success) {
-        setReferralEnabled(res.data.isEnabled ?? true);
-        setReferrerRewardAmount(res.data.referrerRewardAmount ?? 50);
-        setNewUserDiscountAmount(res.data.newUserDiscountAmount ?? 100);
-        setMinOrderAmount(res.data.minOrderAmount ?? 0);
-        setCouponExpiryDays(res.data.couponExpiryDays ?? 30);
-        setMaxReferralsPerUser(res.data.maxReferralsPerUser ?? 10);
-        setCouponDescription(
-          res.data.couponDescription ?? "Referral discount for new users"
-        );
-      }
-    } catch (error) {
-      console.error("Error loading referral settings:", error);
-    }
-    setSettingsLoading(false);
-  };
-
-  const saveReferralSettings = async () => {
-    const res = await api.put("/referrals/referral-settings", {
-      isEnabled: referralEnabled,
-      referrerRewardAmount: Number(referrerRewardAmount),
-      newUserDiscountAmount: Number(newUserDiscountAmount),
-      minOrderAmount: Number(minOrderAmount),
-      couponExpiryDays: Number(couponExpiryDays),
-      maxReferralsPerUser: Number(maxReferralsPerUser),
-      couponDescription,
-    });
-    if (res.success) {
-      alert("Referral settings updated");
-    } else {
-      alert(res.error?.message || "Failed to update referral settings");
-    }
-  };
+  const list = useBatch<[ReferralList, ReferralStats]>(api, [
+    `/referrals?page=${page}&limit=20`, "/referrals/referral-stats"
+  ], "");
+  const settings = useRead<Settings>(api, "/referrals/referral-settings");
+  const referrals = list.data?.[0].referrals ?? [];
+  const stats = list.data?.[1];
+  const totalPages = list.data?.[0].pagination.pages ?? 1;
+  const loading = list.loading;
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -142,7 +74,8 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
         ))}
       </div>
 
-      {tab === "management" && (
+      {tab === "management" && <ReadStatus name="referrals" state={list} />}
+      {tab === "management" && list.data && (
         <div className="section">
           <h3>Referral Management</h3>
 
@@ -264,6 +197,50 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
       {tab === "settings" && (
         <div className="section">
           <h3>Referral System Settings</h3>
+          <ReadStatus state={settings} name="referral settings" />
+          {settings.data && <ReferralForm initial={settings.data} api={api} canEdit={canEdit} refresh={settings.retry} />}
+        </div>
+      )}
+    </>
+  );
+}
+
+function ReferralForm({ api, initial, canEdit, refresh }: {
+  api: ApiClient; initial: Settings; canEdit: boolean; refresh: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const settingsLoading = saving || !canEdit;
+  const [referralEnabled, setReferralEnabled] = useState(initial.isEnabled);
+  const [couponDescription, setCouponDescription] = useState(initial.couponDescription ?? "");
+  const [referrerRewardAmount, setReferrerRewardAmount] = useState(String(initial.referrerRewardAmount ?? ""));
+  const [newUserDiscountAmount, setNewUserDiscountAmount] = useState(String(initial.newUserDiscountAmount ?? ""));
+  const [minOrderAmount, setMinOrderAmount] = useState(String(initial.minOrderAmount ?? ""));
+  const [couponExpiryDays, setCouponExpiryDays] = useState(String(initial.couponExpiryDays ?? ""));
+  const [maxReferralsPerUser, setMaxReferralsPerUser] = useState(String(initial.maxReferralsPerUser ?? ""));
+  const amounts = [referrerRewardAmount, newUserDiscountAmount, minOrderAmount];
+  const valid = typeof referralEnabled === "boolean" &&
+    amounts.every((value) => Number.isFinite(decimalInput(value))) &&
+    [couponExpiryDays, maxReferralsPerUser].every((value) => decimalInput(value, 0) >= 1);
+  const saveReferralSettings = async () => {
+    if (!valid || settingsLoading) return;
+    setSaving(true);
+    try {
+      const res = await api.put("/referrals/referral-settings", {
+        isEnabled: referralEnabled, couponDescription, referrerRewardAmount: Number(referrerRewardAmount),
+        newUserDiscountAmount: Number(newUserDiscountAmount), minOrderAmount: Number(minOrderAmount),
+        couponExpiryDays: Number(couponExpiryDays), maxReferralsPerUser: Number(maxReferralsPerUser),
+      });
+      if (!res.success) alert(res.error?.message || "Failed to save referral settings.");
+      else { refresh(); alert("Referral settings updated."); }
+    } catch {
+      alert("Unable to confirm referral changes. Reload and check the saved settings.");
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <>
+      {!canEdit && <p className="muted">You have read-only access to referral settings.</p>}
+      {!valid && <p role="alert">Enter an amount in each field and positive whole numbers for days and referral limits.</p>}
           <div className="row" style={{ alignItems: "center", marginBottom: "1rem" }}>
             <label className="row" style={{ alignItems: "center" }}>
               <input
@@ -282,9 +259,9 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
               <input
                 type="number"
                 value={referrerRewardAmount}
-                onChange={(e) => setReferrerRewardAmount(Number(e.target.value))}
+                onChange={(e) => setReferrerRewardAmount(e.target.value)}
                 disabled={settingsLoading}
-                min="0"
+                min="0" step="0.01"
               />
             </div>
             <div>
@@ -292,9 +269,9 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
               <input
                 type="number"
                 value={newUserDiscountAmount}
-                onChange={(e) => setNewUserDiscountAmount(Number(e.target.value))}
+                onChange={(e) => setNewUserDiscountAmount(e.target.value)}
                 disabled={settingsLoading}
-                min="0"
+                min="0" step="0.01"
               />
             </div>
             <div>
@@ -302,9 +279,9 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
               <input
                 type="number"
                 value={minOrderAmount}
-                onChange={(e) => setMinOrderAmount(Number(e.target.value))}
+                onChange={(e) => setMinOrderAmount(e.target.value)}
                 disabled={settingsLoading}
-                min="0"
+                min="0" step="0.01"
               />
             </div>
             <div>
@@ -312,7 +289,7 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
               <input
                 type="number"
                 value={couponExpiryDays}
-                onChange={(e) => setCouponExpiryDays(Number(e.target.value))}
+                onChange={(e) => setCouponExpiryDays(e.target.value)}
                 disabled={settingsLoading}
                 min="1"
               />
@@ -322,7 +299,7 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
               <input
                 type="number"
                 value={maxReferralsPerUser}
-                onChange={(e) => setMaxReferralsPerUser(Number(e.target.value))}
+                onChange={(e) => setMaxReferralsPerUser(e.target.value)}
                 disabled={settingsLoading}
                 min="1"
               />
@@ -340,16 +317,14 @@ export default function ReferralsPage({ api }: { api: ApiClient }) {
             />
           </div>
 
-          <button className="button" onClick={saveReferralSettings} disabled={settingsLoading}>
+          {canEdit && <button className="button" onClick={saveReferralSettings} disabled={settingsLoading || !valid}>
             Save Referral Settings
-          </button>
+          </button>}
 
           <p className="muted" style={{ marginTop: "1rem" }}>
             When a new user signs up with a referral code and completes their first booking above the minimum order amount,
             the referrer receives the reward amount in their wallet and the new user gets a discount coupon.
           </p>
-        </div>
-      )}
     </>
   );
 }

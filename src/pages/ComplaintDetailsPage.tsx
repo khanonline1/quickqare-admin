@@ -1,3 +1,6 @@
+import { Panel, useDraftGuard } from "../components/WorkQueue";
+import { currency, formatDate, formatDateTime } from "../utils/format";
+import { decimalInput } from "../utils/decimalInput";
 import React, { useState, useEffect } from "react";
 import type { ApiClient } from "../api/adminApi";
 
@@ -22,6 +25,7 @@ interface Complaint {
   images: string[];
   createdAt: string;
   order: {
+    bookingNumber?: string;
     serviceName: string;
     scheduledDate: string;
     status: string;
@@ -49,11 +53,11 @@ const formatIssueType = (type: string) =>
 export default function ComplaintDetailsPage({
   complaintId,
   api,
-  onClose,
+  canUpdate, onChange,
 }: {
   complaintId: string;
   api: ApiClient;
-  onClose: () => void;
+  canUpdate: boolean; onChange: () => void;
 }) {
   const [complaint, setComplaint] = useState<Complaint | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,29 +68,41 @@ export default function ComplaintDetailsPage({
   const [reServiceScheduled, setReServiceScheduled] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  useDraftGuard(Boolean(resolution || refundAmount || reServiceScheduled));
+  const [version, reload] = useState(0);
   useEffect(() => {
+    let stale = false;
     (async () => {
       setLoading(true);
       setError(null);
       try {
+        // The api client returns { success: false } on a refusal — it doesn't throw.
         const res = (await api.getComplaint(complaintId)) as any;
-        setComplaint(res.data);
+        if (stale) return;
+        if (res.success && res.data.id === complaintId) setComplaint(res.data);
+        else setError(res.error?.message || "Failed to load complaint details.");
       } catch {
-        setError("Failed to load complaint details.");
+        if (!stale) setError("Failed to load complaint details.");
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     })();
-  }, [complaintId, api]);
+    return () => { stale = true; };
+  }, [complaintId, api, version]);
 
   const updateStatus = async (newStatus: string) => {
+    if (!canUpdate || saving) return;
     setSaving(true);
+    setError(null);
     try {
-      await api.updateComplaintStatus(complaintId, {
+      const res = await api.updateComplaintStatus(complaintId, {
         status: newStatus,
         notes: `Status updated to ${newStatus}`,
       });
-      setComplaint((prev) => (prev ? { ...prev, status: newStatus } : null));
+      if (!res.success) { setError(res.error?.message || "Failed to update status."); return; }
+      setComplaint(null);
+      reload(v => v + 1);
+      onChange();
     } catch {
       setError("Failed to update status.");
     } finally {
@@ -95,25 +111,29 @@ export default function ComplaintDetailsPage({
   };
 
   const resolveComplaint = async () => {
+    if (!resolution.trim()) return;
+    const amount = refundAmount === "" ? 0 : decimalInput(refundAmount);
+    if (!Number.isFinite(amount) || (amount > 0 && amount < 1)) {
+      alert("Leave the refund empty or enter at least ₹1 with up to two decimal places.");
+      return;
+    }
+    if (!canUpdate || saving) return;
     setSaving(true);
+    setError(null);
     try {
-      await api.resolveComplaint(complaintId, {
+      const res = await api.resolveComplaint(complaintId, {
         resolution,
-        refundAmount: refundAmount ? parseFloat(refundAmount) : undefined,
+        refundAmount: amount || undefined,
         reServiceScheduled,
       });
-      setComplaint((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: "RESOLVED",
-              resolution,
-              refundAmount: refundAmount ? parseFloat(refundAmount) : 0,
-              reServiceScheduled,
-            }
-          : null
-      );
+      if (!res.success) { setError(res.error?.message || "Failed to resolve complaint."); return; }
       setShowResolveModal(false);
+      setResolution("");
+      setRefundAmount("");
+      setReServiceScheduled(false);
+      setComplaint(null);
+      reload(v => v + 1);
+      onChange();
     } catch {
       setError("Failed to resolve complaint.");
     } finally {
@@ -134,22 +154,22 @@ export default function ComplaintDetailsPage({
     return (
       <div className="empty-state">
         {error || "Complaint not found."}
-        <button className="button secondary" onClick={onClose}>
-          ← Back to Complaints
-        </button>
+        <button className="button secondary" onClick={() => reload(v => v + 1)}>Retry</button>
       </div>
     );
   }
 
   const statusInfo = STATUS_TAG[complaint.status] || { cls: "tag", label: complaint.status };
 
+  // Only real web addresses are ever put in a link or an <img>: an older
+  // complaint could hold whatever text its sender chose.
+  const photos = (complaint.images || []).filter((url) => /^https?:\/\//i.test(url));
+
   return (
     <div className="complaint-details">
       {/* Header */}
       <div className="complaint-detail-header">
-        <button className="button secondary" onClick={onClose}>
-          ← Back to Complaints
-        </button>
+        <strong>{complaint.order?.bookingNumber || complaint.orderId}</strong>
         <div className="row">
           <span className={statusInfo.cls}>{statusInfo.label}</span>
           <span className="muted" style={{ fontSize: 12 }}>
@@ -191,7 +211,7 @@ export default function ComplaintDetailsPage({
               <dt>Scheduled</dt>
               <dd>
                 {complaint.order?.scheduledDate
-                  ? new Date(complaint.order.scheduledDate).toLocaleDateString("en-IN")
+                  ? formatDate(complaint.order.scheduledDate)
                   : "—"}
               </dd>
             </div>
@@ -201,7 +221,7 @@ export default function ComplaintDetailsPage({
             </div>
             <div className="info-row">
               <dt>Amount</dt>
-              <dd>₹{complaint.order?.totalAmount ?? "—"}</dd>
+              <dd>{complaint.order?.totalAmount == null ? "—" : currency.format(complaint.order.totalAmount)}</dd>
             </div>
           </dl>
         </div>
@@ -217,7 +237,7 @@ export default function ComplaintDetailsPage({
           </div>
           <div className="info-row">
             <dt>Submitted</dt>
-            <dd>{new Date(complaint.createdAt).toLocaleString("en-IN")}</dd>
+            <dd>{formatDateTime(complaint.createdAt)}</dd>
           </div>
         </dl>
         <div>
@@ -235,6 +255,35 @@ export default function ComplaintDetailsPage({
           </div>
           <p style={{ lineHeight: 1.65, color: "var(--text-2)" }}>{complaint.description}</p>
         </div>
+
+        {photos.length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: "var(--muted)",
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                marginBottom: 8,
+              }}
+            >
+              Photos from the customer
+            </div>
+            <div className="row" style={{ gap: 10 }}>
+              {photos.map((url, i) => (
+                <a key={url} href={url} target="_blank" rel="noreferrer">
+                  <img
+                    src={url}
+                    alt={`Complaint photo ${i + 1}`}
+                    loading="lazy"
+                    style={{ width: 120, height: 120, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }}
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Resolution */}
@@ -261,7 +310,7 @@ export default function ComplaintDetailsPage({
                 marginRight: 8,
               }}
             >
-              Refund: ₹{complaint.refundAmount}
+              Refund: {currency.format(complaint.refundAmount)}
             </div>
           )}
           {complaint.reServiceScheduled && (
@@ -300,7 +349,7 @@ export default function ComplaintDetailsPage({
                   <div className="timeline-status">{entry.status.replace(/_/g, " ")}</div>
                   {entry.notes && <div className="timeline-notes">{entry.notes}</div>}
                   <div className="muted" style={{ fontSize: 12 }}>
-                    {entry.adminName} · {new Date(entry.createdAt).toLocaleString("en-IN")}
+                    {entry.adminName} · {formatDateTime(entry.createdAt)}
                   </div>
                 </div>
               </div>
@@ -309,8 +358,7 @@ export default function ComplaintDetailsPage({
         )}
       </div>
 
-      {/* Action Buttons */}
-      <div className="section">
+      {canUpdate && complaint.status !== "CLOSED" && <div className="section">
         <h3>Actions</h3>
         <div className="row">
           {complaint.status === "SUBMITTED" && (
@@ -329,7 +377,7 @@ export default function ComplaintDetailsPage({
             </button>
           )}
           {(complaint.status === "RESOLVED" || complaint.status === "IN_PROGRESS") && (
-            <button className="button secondary" onClick={() => updateStatus("CLOSED")} disabled={saving}>
+            <button className="button secondary" onClick={() => window.confirm("Close this complaint?") && updateStatus("CLOSED")} disabled={saving}>
               Close
             </button>
           )}
@@ -337,18 +385,15 @@ export default function ComplaintDetailsPage({
             <p className="muted">No actions available for this status.</p>
           )}
         </div>
-      </div>
+      </div>}
 
-      {/* Resolve Modal */}
-      {showResolveModal && (
-        <div className="modal-overlay" onClick={() => setShowResolveModal(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-title">Resolve Complaint</div>
-
+      {canUpdate && showResolveModal && (
+        <Panel title="Resolve complaint" compact close={() => !saving && setShowResolveModal(false)}>
+            {error && <div role="alert" className="error-banner">{error}</div>}
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="form-group">
                 <label>Resolution Details</label>
-                <textarea
+                <textarea aria-label="Resolution details"
                   className="input"
                   style={{ width: "100%", minHeight: 110, resize: "vertical" }}
                   placeholder="Describe how the complaint was resolved..."
@@ -362,12 +407,16 @@ export default function ComplaintDetailsPage({
                 <input
                   className="input"
                   style={{ width: "100%" }}
-                  type="number"
+                  type="number" aria-label="Refund amount" step="0.01"
                   min="0"
                   placeholder="0"
                   value={refundAmount}
                   onChange={(e) => setRefundAmount(e.target.value)}
                 />
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Recorded as a refund owed on this booking (never more than the customer paid). Finance pays it
+                  from Payments → Customer Refunds. It can't be changed once saved.
+                </div>
               </div>
 
               <label className="checkbox-row" style={{ cursor: "pointer" }}>
@@ -381,15 +430,14 @@ export default function ComplaintDetailsPage({
             </div>
 
             <div className="modal-actions">
-              <button className="button secondary" onClick={() => setShowResolveModal(false)}>
+              <button className="button secondary" disabled={saving} onClick={() => setShowResolveModal(false)}>
                 Cancel
               </button>
               <button className="button success" onClick={resolveComplaint} disabled={saving || !resolution.trim()}>
                 {saving ? "Saving..." : "Confirm Resolution"}
               </button>
             </div>
-          </div>
-        </div>
+        </Panel>
       )}
     </div>
   );

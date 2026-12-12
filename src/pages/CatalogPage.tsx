@@ -1,4 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import ReadStatus from "../components/ReadStatus";
+import { useRead } from "../utils/useRead";
+import { decimalInput } from "../utils/decimalInput";
+import { currency } from "../utils/format";
+import React, { useState } from "react";
 import type { ApiClient } from "../api/adminApi";
 
 type CatalogItem = {
@@ -11,28 +15,23 @@ type CatalogItem = {
   sortOrder: number;
 };
 
-const UNITS = ["piece", "metre", "centimetre", "litre", "ml", "kg", "gram", "set", "pair", "roll", "pack", "hour"];
+// Length units include foot/inch because trade goods (copper pipe, wiring,
+// drain hose) are quoted in feet on-site — pricing them per metre forced the
+// partner to convert, and the estimate then billed the rounded conversion.
+const UNITS = ["piece", "metre", "centimetre", "foot", "inch", "litre", "ml", "kg", "gram", "set", "pair", "roll", "pack", "hour"];
 
 const EMPTY_FORM = { name: "", priceInr: "", unit: "piece", description: "", sortOrder: "0" };
 
 export default function CatalogPage({ api }: { api: ApiClient }) {
-  const [items, setItems] = useState<CatalogItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const list = useRead<CatalogItem[]>(api, "/catalog");
+  const items = list.data ?? [];
+  const fetchItems = list.retry;
 
   /* form state */
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
-
-  const fetchItems = useCallback(async () => {
-    setLoading(true);
-    const res = await api.get<CatalogItem[]>("/catalog");
-    if (res.success) setItems(res.data ?? []);
-    setLoading(false);
-  }, [api]);
-
-  useEffect(() => { fetchItems(); }, [fetchItems]);
 
   /* ── helpers ── */
   const resetForm = () => { setForm(EMPTY_FORM); setEditingId(null); setFormError(""); };
@@ -50,11 +49,13 @@ export default function CatalogPage({ api }: { api: ApiClient }) {
   };
 
   const handleSave = async () => {
+    if (saving || !list.data) return;
     const name = form.name.trim();
-    const price = Number(form.priceInr);
+    const price = decimalInput(form.priceInr);
     if (!name) return setFormError("Item name is required.");
-    if (!Number.isFinite(price) || price < 0) return setFormError("Price must be a valid number ≥ 0.");
+    if (!Number.isFinite(price) || price < 0) return setFormError("Enter a price with up to two decimal places. Enter 0 only for a free item.");
 
+    if (price === 0 && !window.confirm(`Save ${name} as a free item?`)) return;
     setSaving(true);
     setFormError("");
     const body = {
@@ -75,13 +76,15 @@ export default function CatalogPage({ api }: { api: ApiClient }) {
   };
 
   const toggleActive = async (item: CatalogItem) => {
-    await api.patch(`/catalog/${item._id}`, { isActive: !item.isActive });
+    const res = await api.patch(`/catalog/${item._id}`, { isActive: !item.isActive });
+    if (!res.success) { alert(res.error?.message || "Failed to update item"); return; }
     fetchItems();
   };
 
   const handleDelete = async (item: CatalogItem) => {
     if (!window.confirm(`Delete "${item.name}"? This cannot be undone.`)) return;
-    await api.delete(`/catalog/${item._id}`);
+    const res = await api.delete(`/catalog/${item._id}`);
+    if (!res.success) { alert(res.error?.message || "Failed to delete item"); return; }
     fetchItems();
   };
 
@@ -153,7 +156,7 @@ export default function CatalogPage({ api }: { api: ApiClient }) {
           </div>
 
           <div style={{ display: "flex", gap: 8 }}>
-            <button className="button" onClick={handleSave} disabled={saving}>
+            <button className="button" onClick={handleSave} disabled={saving || !list.data}>
               {saving ? "Saving…" : editingId ? "Update" : "Add Item"}
             </button>
             {editingId && (
@@ -169,14 +172,13 @@ export default function CatalogPage({ api }: { api: ApiClient }) {
           <h3 style={{ margin: 0 }}>
             Catalog Items
             <span style={{ marginLeft: 10, fontSize: 13, fontWeight: 400, color: "var(--muted)" }}>
-              {items.length} item{items.length !== 1 ? "s" : ""} — shown to partners when building estimates
+              {list.data && `${items.length} items shown to partners when building estimates`}
             </span>
           </h3>
         </div>
 
-        {loading ? (
-          <p style={{ color: "var(--muted)", fontSize: 14 }}>Loading…</p>
-        ) : (
+        <ReadStatus state={list} name="catalog" />
+        {list.data && (
           <table className="table">
             <thead>
               <tr>
@@ -200,7 +202,7 @@ export default function CatalogPage({ api }: { api: ApiClient }) {
               {items.map((item) => (
                 <tr key={item._id}>
                   <td style={{ fontWeight: 600 }}>{item.name}</td>
-                  <td style={{ fontWeight: 700 }}>₹{item.priceInr.toLocaleString("en-IN")}</td>
+                  <td style={{ fontWeight: 700 }}>{currency.format(item.priceInr)}</td>
                   <td style={{ color: "var(--muted)", fontSize: 13 }}>{item.unit || "piece"}</td>
                   <td style={{ color: "var(--muted)", fontSize: 13 }}>{item.description || "—"}</td>
                   <td style={{ color: "var(--muted)", fontSize: 13 }}>{item.sortOrder}</td>

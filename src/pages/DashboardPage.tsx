@@ -1,97 +1,11 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useState } from "react";
 import type { ApiClient } from "../api/adminApi";
 import { currency } from "../utils/format";
 
-// ─── DATE RANGE ────────────────────────────────────────────────────────────────
-
-type DateRange = { start: Date; end: Date; label: string };
-
-const PRESETS = [
-  { key: "today",     label: "Today" },
-  { key: "yesterday", label: "Yesterday" },
-  { key: "7d",        label: "Last 7 Days" },
-  { key: "30d",       label: "Last 30 Days" },
-  { key: "month",     label: "This Month" },
-  { key: "year",      label: "This Year" },
-  { key: "custom",    label: "Custom" },
-] as const;
-
-type PresetKey = typeof PRESETS[number]["key"];
-
-function resolvePreset(key: PresetKey, customStart?: Date, customEnd?: Date): DateRange {
-  const now = new Date();
-  const today = () => { const d = new Date(now); d.setHours(0,0,0,0); return d; };
-  const eod   = () => { const d = new Date(now); d.setHours(23,59,59,999); return d; };
-  switch (key) {
-    case "today":     return { start: today(), end: eod(), label: "Today" };
-    case "yesterday": {
-      const s = new Date(today()); s.setDate(s.getDate() - 1);
-      const e = new Date(s); e.setHours(23,59,59,999);
-      return { start: s, end: e, label: "Yesterday" };
-    }
-    case "7d": {
-      const s = new Date(today()); s.setDate(s.getDate() - 6);
-      return { start: s, end: eod(), label: "Last 7 Days" };
-    }
-    case "30d": {
-      const s = new Date(today()); s.setDate(s.getDate() - 29);
-      return { start: s, end: eod(), label: "Last 30 Days" };
-    }
-    case "month":
-      return { start: new Date(now.getFullYear(), now.getMonth(), 1), end: eod(), label: "This Month" };
-    case "year":
-      return { start: new Date(now.getFullYear(), 0, 1), end: eod(), label: "This Year" };
-    case "custom":
-      return { start: customStart ?? today(), end: customEnd ?? eod(), label: "Custom Range" };
-  }
-}
-
-function DateRangePicker({ onChange }: { onChange: (r: DateRange) => void }) {
-  const [active, setActive] = useState<PresetKey>("today");
-  const [customStart, setCustomStart] = useState("");
-  const [customEnd, setCustomEnd]     = useState("");
-  const [showCustom, setShowCustom]   = useState(false);
-
-  const pick = (key: PresetKey) => {
-    setActive(key);
-    if (key === "custom") { setShowCustom(true); return; }
-    setShowCustom(false);
-    onChange(resolvePreset(key));
-  };
-
-  const applyCustom = () => {
-    if (!customStart || !customEnd) return;
-    const s = new Date(customStart); s.setHours(0,0,0,0);
-    const e = new Date(customEnd);   e.setHours(23,59,59,999);
-    if (s > e) return;
-    onChange(resolvePreset("custom", s, e));
-  };
-
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-      <span style={{ fontSize: 12, color: "var(--muted)", fontWeight: 600, whiteSpace: "nowrap" }}>Period:</span>
-      {PRESETS.map((p) => (
-        <button
-          key={p.key}
-          className={`filter-pill${active === p.key ? " active" : ""}`}
-          onClick={() => pick(p.key)}
-        >
-          {p.label}
-        </button>
-      ))}
-      {showCustom && (
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
-          <input type="date" className="input" style={{ width: 140, fontSize: 13, padding: "4px 8px" }}
-            value={customStart} onChange={(e) => setCustomStart(e.target.value)} />
-          <span style={{ color: "var(--muted)", fontSize: 13 }}>→</span>
-          <input type="date" className="input" style={{ width: 140, fontSize: 13, padding: "4px 8px" }}
-            value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} />
-          <button className="button" style={{ fontSize: 13, padding: "5px 12px" }} onClick={applyCustom}>Apply</button>
-        </div>
-      )}
-    </div>
-  );
-}
+import DateRangePicker from "../components/DateRangePicker";
+import { rangeQuery, indiaDate, resolvePreset, type DateRange } from "../utils/reportRange";
+import ReadStatus from "../components/ReadStatus";
+import { useBatch } from "../utils/useRead";
 
 // ─── TREND CHART ───────────────────────────────────────────────────────────────
 
@@ -139,30 +53,15 @@ function TrendChart({ rows, valueKey, color }: { rows: any[]; valueKey: string; 
 
 export default function DashboardPage({ api }: { api: ApiClient }) {
   const [dr, setDr] = useState<DateRange>(() => resolvePreset("today"));
-  const [kpis, setKpis] = useState<any>(null);
-  const [revenueTrend, setRevenueTrend] = useState<any[]>([]);
-  const [bookingTrend, setBookingTrend] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const fetchAll = useCallback(async (range: DateRange) => {
-    setLoading(true);
-    const qs = `start=${range.start.toISOString()}&end=${range.end.toISOString()}`;
-    const [k, r, b] = await Promise.all([
-      api.get<any>(`/dashboard/kpis?${qs}`),
-      api.get<any>(`/dashboard/revenue-trend?${qs}`),
-      api.get<any>(`/dashboard/bookings-trend?${qs}`),
-    ]);
-    if (k.success) setKpis(k.data);
-    if (r.success) setRevenueTrend(r.data);
-    if (b.success) setBookingTrend(b.data);
-    setLoading(false);
-  }, [api]);
-
-  useEffect(() => { fetchAll(dr); }, [fetchAll, dr]);
+  const qs = rangeQuery(dr);
+  const read = useBatch<[Record<string, number>, any[], any[]]>(api, [
+    `/dashboard/kpis?${qs}`, `/dashboard/revenue-trend?${qs}`, `/dashboard/bookings-trend?${qs}`,
+  ], `${indiaDate(dr.start)} to ${indiaDate(dr.end)} IST`);
+  const [kpis, revenueTrend, bookingTrend] = read.data ?? [null, [], []];
 
   const KPI_CONFIG = [
     { key: "totalBookings",      label: "Bookings",        format: "number",   color: "#0ea5e9" },
-    { key: "totalRevenue",       label: "Revenue",         format: "currency",  color: "#10b981" },
+    { key: "totalRevenue",       label: "Gross paid bookings",         format: "currency",  color: "#10b981" },
     { key: "activePartners",     label: "Active Partners", format: "number",   color: "#8b5cf6" },
     { key: "pendingJobs",        label: "Pending Jobs",    format: "number",   color: "#f59e0b" },
     { key: "completedJobs",      label: "Completed Jobs",  format: "number",   color: "#10b981" },
@@ -173,25 +72,28 @@ export default function DashboardPage({ api }: { api: ApiClient }) {
   return (
     <>
       <div className="section">
-        <DateRangePicker onChange={(r) => setDr(r)} />
+        <DateRangePicker value={dr} onChange={setDr} />
+        <p className="muted">Paid bookings are shown before refunds. Live counts cover all dates.</p>
       </div>
 
+      <ReadStatus state={read} name="dashboard" />
+      {kpis && <>
       <div className="card-grid">
         {KPI_CONFIG.map(({ key, label, format, color }) => (
           <div key={key} className="card">
             <div className="card-accent-bar" style={{ background: color }} />
             <div className="label">{label}</div>
             <div className="value" style={{ color }}>
-              {loading ? "—" : format === "currency" ? currency.format(kpis?.[key] ?? 0) : kpis?.[key] ?? "—"}
+              {kpis[key] == null ? "—" : format === "currency" ? currency.format(kpis[key]) : kpis[key]}
             </div>
-            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{dr.label}</div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{key === "activePartners" || key === "pendingJobs" ? "Live · All dates" : dr.label}</div>
           </div>
         ))}
       </div>
 
       <div className="section">
         <div className="section-header">
-          <h3 style={{ margin: 0 }}>Revenue Trend</h3>
+          <h3 style={{ margin: 0 }}>Gross paid bookings</h3>
           <span className="tag">{dr.label}</span>
         </div>
         <div className="chart">
@@ -208,6 +110,7 @@ export default function DashboardPage({ api }: { api: ApiClient }) {
           <TrendChart rows={bookingTrend} valueKey="totalBookings" color="#0ea5e9" />
         </div>
       </div>
+      </>}
     </>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { NAV_ITEMS } from "../constants/nav";
+import { visibleGroups, NAV_ITEMS } from "../constants/nav";
 import type { AdminUser } from "../types/admin";
 import { useTheme } from "../hooks/useTheme";
 
@@ -9,6 +9,8 @@ type LayoutProps = {
   onNavigate: (key: string) => void;
   onLogout: () => void;
   onLogoutAll: () => void;
+  /** Extra controls in the top bar, e.g. the alert bell. */
+  headerActions?: React.ReactNode;
   children: React.ReactNode;
 };
 
@@ -75,6 +77,11 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
       <path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z" />
     </svg>
   ),
+  learning: (
+    <svg className="nav-icon" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z" clipRule="evenodd" />
+    </svg>
+  ),
   coupons: (
     <svg className="nav-icon" viewBox="0 0 20 20" fill="currentColor">
       <path fillRule="evenodd" d="M17.707 9.293a1 1 0 010 1.414l-7 7a1 1 0 01-1.414 0l-7-7A.997.997 0 012 10V5a3 3 0 013-3h5c.256 0 .512.098.707.293l7 7zM5 6a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
@@ -116,6 +123,16 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
       <path fillRule="evenodd" d="M2.166 4.999A11.954 11.954 0 0010 1.944 11.954 11.954 0 0017.834 5c.11.65.166 1.32.166 2.001 0 5.225-3.34 9.67-8 11.317C5.34 16.67 2 12.225 2 7c0-.682.057-1.35.166-2.001zm11.541 3.708a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
     </svg>
   ),
+  admins: (
+    <svg className="nav-icon" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z" clipRule="evenodd" />
+    </svg>
+  ),
+  activity: (
+    <svg className="nav-icon" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
+    </svg>
+  ),
   settings: (
     <svg className="nav-icon" viewBox="0 0 20 20" fill="currentColor">
       <path fillRule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clipRule="evenodd" />
@@ -133,11 +150,13 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
   ),
 };
 
+// "account" (change password) is opened from the session menu, not the nav.
 function getPageTitle(active: string): string {
+  if (active === "account") return "My Account";
   return NAV_ITEMS.find((i) => i.key === active)?.label ?? active;
 }
 
-export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAll, children }: LayoutProps) {
+export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAll, headerActions, children }: LayoutProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutMenuOpen, setLogoutMenuOpen] = useState(false);
   const { theme, toggleTheme } = useTheme();
@@ -147,17 +166,72 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
     onNavigate(key);
   };
 
+  const groups = visibleGroups(admin.permissions);
+  const group = groups.find(g => g.items.some(i => i.key === active));
+  const [compact, setCompact] = useState(() => localStorage.getItem("qq_compact") === "1");
+  const [dense, setDense] = useState(() => localStorage.getItem("qq_dense") === "1");
+  const [query, setQuery] = useState("");
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const search = React.useRef<HTMLInputElement>(null);
+  const results = groups.flatMap(g => g.items.map(item => ({ ...item, group: g.title })))
+    .filter(item => (item.label + " " + item.group).toLowerCase().includes(query.trim().toLowerCase()));
+  const openSearch = React.useCallback(() => {
+    setQuery("");
+    dialog.current?.showModal();
+    search.current?.focus();
+  }, []);
+  const choose = (key: string) => {
+    dialog.current?.close();
+    setLogoutMenuOpen(false);
+    handleNavigate(key);
+  };
+  React.useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!document.querySelector?.(".work-panel[open]")) openSearch();
+      }
+      if (e.key === "Escape") { setMenuOpen(false); setLogoutMenuOpen(false); }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [openSearch]);
+  React.useEffect(() => {
+    document.title = getPageTitle(active) + " · QuickQare";
+    window.scrollTo?.(0, 0);
+  }, [active]);
+
   return (
-    <div className="app">
+    <div className={"app qq-shell" + (compact ? " qq-rail" : "") + (dense ? " qq-dense" : "")}>
+      <dialog ref={dialog} className="qq-finder" aria-label="Find a page">
+        <div className="qq-search-row">
+          <input ref={search} className="input" placeholder="Find a page or section" aria-label="Find a page"
+            value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && results.length) choose(results[0].key);
+              if (e.key === "ArrowDown") dialog.current?.querySelector<HTMLButtonElement>(".qq-result")?.focus();
+            }} />
+          <button className="button secondary" onClick={() => dialog.current?.close()}>Close</button>
+        </div>
+        {!results.length && <p role="status">No matching pages. Try another name.</p>}
+        {results.map(item => <button className="qq-result" key={item.key} onClick={() => choose(item.key)}
+          onKeyDown={e => {
+            if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+            e.preventDefault();
+            const next = e.key === "ArrowDown" ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+            if (next instanceof HTMLButtonElement) next.focus();
+            else search.current?.focus();
+          }}>
+          {item.label}<small>{item.group}</small>
+        </button>)}
+      </dialog>
       {menuOpen && <div className="sidebar-overlay" onClick={() => setMenuOpen(false)} />}
 
       <aside className={`sidebar${menuOpen ? " sidebar-open" : ""}`}>
         <div className="sidebar-header">
           <div className="brand">
             <div className="brand-icon">
-              <svg viewBox="0 0 24 24" fill="none" width="18" height="18">
-                <path d="M13 10V3L4 14h7v7l9-11h-7z" fill="white" strokeWidth="0" />
-              </svg>
+              <strong>Q</strong>
             </div>
             <div>
               <div>QuickQare</div>
@@ -171,51 +245,25 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
           </button>
         </div>
 
-        <nav className="sidebar-nav">
-          <div className="nav-section-label">Main</div>
-          <div className="nav">
-            {NAV_ITEMS.slice(0, 9).map((item) => (
-              <button
-                key={item.key}
-                className={`nav-item${active === item.key ? " active" : ""}`}
-                onClick={() => handleNavigate(item.key)}
-              >
-                {NAV_ICONS[item.key]}
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="nav-section-label" style={{ marginTop: 10 }}>Operations</div>
-          <div className="nav">
-            {NAV_ITEMS.slice(9, 14).map((item) => (
-              <button
-                key={item.key}
-                className={`nav-item${active === item.key ? " active" : ""}`}
-                onClick={() => handleNavigate(item.key)}
-              >
-                {NAV_ICONS[item.key]}
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="nav-section-label" style={{ marginTop: 10 }}>Config</div>
-          <div className="nav">
-            {NAV_ITEMS.slice(14).map((item) => (
-              <button
-                key={item.key}
-                className={`nav-item${active === item.key ? " active" : ""}`}
-                onClick={() => handleNavigate(item.key)}
-              >
-                {NAV_ICONS[item.key]}
-                {item.label}
-              </button>
-            ))}
-          </div>
+        <nav className="sidebar-nav" aria-label="Admin pages">
+          {groups.map(({ title, items }) => (
+            <div key={title} className="qq-group">
+              <div className="nav-section-label">{title}</div>
+              <div className="nav">
+                {items.map(item => (
+                  <button key={item.key} className={"nav-item" + (active === item.key ? " active" : "")}
+                    title={item.label} aria-label={item.label} aria-current={active === item.key ? "page" : undefined}
+                    onClick={() => choose(item.key)}>
+                    {NAV_ICONS[item.key] ?? <span className="qq-initial">{item.label[0]}</span>}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-footer" data-expanded={logoutMenuOpen}>
           <div style={{ position: "relative" }}>
             {/* User info row */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderRadius: 8, marginBottom: 4, background: "var(--nav-hover, rgba(255,255,255,0.06))" }}>
@@ -225,7 +273,7 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
               </div>
               <button
                 onClick={() => setLogoutMenuOpen((o) => !o)}
-                title="Session options"
+                title="Session options" aria-label="Session options" aria-expanded={logoutMenuOpen}
                 style={{ background: "none", border: "none", cursor: "pointer", padding: "4px 6px", borderRadius: 6, color: "var(--muted)", flexShrink: 0, display: "flex", alignItems: "center" }}
               >
                 <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
@@ -243,6 +291,21 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
                   background: "var(--panel, #fff)", border: "1px solid var(--border)", borderRadius: 10,
                   boxShadow: "0 8px 24px rgba(0,0,0,0.18)", zIndex: 50, overflow: "hidden",
                 }}>
+                  <button
+                    onClick={() => { setLogoutMenuOpen(false); handleNavigate("account"); }}
+                    style={{ width: "100%", textAlign: "left", padding: "12px 16px", background: "none", border: "none", cursor: "pointer", fontSize: 14, color: "var(--text)", display: "flex", alignItems: "center", gap: 10 }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-2, #f1f5f9)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
+                  >
+                    <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16" style={{ color: "var(--muted)", flexShrink: 0 }}>
+                      <path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd" />
+                    </svg>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>Change Password</div>
+                      <div style={{ fontSize: 12, color: "var(--muted)" }}>Signs out your other devices</div>
+                    </div>
+                  </button>
+                  <div style={{ height: 1, background: "var(--border)" }} />
                   <button
                     onClick={() => { setLogoutMenuOpen(false); setMenuOpen(false); onLogout(); }}
                     style={{ width: "100%", textAlign: "left", padding: "12px 16px", background: "none", border: "none", cursor: "pointer", fontSize: 14, color: "var(--text)", display: "flex", alignItems: "center", gap: 10 }}
@@ -287,9 +350,25 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
                 <path fillRule="evenodd" d="M3 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 10a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM3 15a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z" clipRule="evenodd" />
               </svg>
             </button>
-            <div className="topbar-title">{getPageTitle(active)}</div>
+            <button className="qq-collapse" aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={!compact} onClick={() => {localStorage.setItem("qq_compact", compact ? "0" : "1"); setCompact(!compact);}}>
+              <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14"/>
+              </svg>
+            </button>
+            <div><small className="qq-path">{group?.title ?? "Personal"}</small>
+              <div className="topbar-title">{getPageTitle(active)}</div>
+            </div>
           </div>
           <div className="topbar-right">
+            <button className="qq-find" onClick={openSearch} aria-label="Find a page">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
+              <span>Find a page</span><kbd>Ctrl K</kbd>
+            </button>
+            <button className="qq-density" aria-pressed={dense} onClick={() => {
+              localStorage.setItem("qq_dense", dense ? "0" : "1"); setDense(!dense);
+            }}>Compact rows</button>
+            {headerActions}
             <button
               className="theme-toggle"
               onClick={toggleTheme}
@@ -306,13 +385,6 @@ export default function Layout({ admin, active, onNavigate, onLogout, onLogoutAl
                 </svg>
               )}
             </button>
-            <div className="user-badge">
-              <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" style={{ color: "var(--muted)" }}>
-                <path fillRule="evenodd" d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z" clipRule="evenodd" />
-              </svg>
-              <span className="user-badge-email">{admin.email}</span>
-              <span className="user-badge-role">{admin.role}</span>
-            </div>
           </div>
         </div>
         <div className="page-body">
